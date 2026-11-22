@@ -159,6 +159,15 @@ final class Store: ObservableObject {
         config.rooms.swapAt(i, i + offset)
     }
 
+    func moveRoom(_ name: String, onto target: String) {
+        guard name != target, let from = config.rooms.firstIndex(of: name),
+              let to = config.rooms.firstIndex(of: target) else { return }
+        var rooms = config.rooms
+        rooms.remove(at: from)
+        rooms.insert(name, at: to)
+        config.rooms = rooms
+    }
+
     func scan() {
         guard !scanning else { return }
         scanning = true

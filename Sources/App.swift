@@ -24,7 +24,8 @@ struct WizBarApp: App {
         Window("Set Up Lights", id: "setup") {
             SetupView().environmentObject(store)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 540, height: 600)
         .defaultLaunchBehavior(.suppressed)
     }
 }

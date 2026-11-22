@@ -3,9 +3,6 @@ import SwiftUI
 struct SetupView: View {
     @EnvironmentObject var store: Store
     @State private var newRoom = ""
-    @State private var renaming: String?
-    @State private var newName = ""
-    @Namespace private var chips
 
     private static let suggestions = ["Living Room", "Bedroom", "Kitchen", "Office", "Hallway", "Bathroom"]
 
@@ -13,59 +10,40 @@ struct SetupView: View {
         store.bulbs.sorted { $0.ip.compare($1.ip, options: .numeric) == .orderedAscending }
     }
 
+    private var unusedSuggestions: [String] {
+        Self.suggestions.filter { !store.config.rooms.contains($0) }
+    }
+
     var body: some View {
         Form {
             Section {
-                GlassEffectContainer(spacing: 8) {
-                    Flow(spacing: 8) {
-                        ForEach(store.config.rooms, id: \.self) { room in
-                            HStack(spacing: 6) {
-                                Text(room).font(.system(size: 12, weight: .semibold))
-                                Button {
-                                    withAnimation(.bouncy) { store.removeRoom(room) }
-                                } label: {
-                                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .help("Remove room")
-                                .accessibilityLabel("Remove \(room)")
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .glassEffect(.regular.tint(.accentColor.opacity(0.35)).interactive(), in: .capsule)
-                            .glassEffectID(room, in: chips)
-                            .contextMenu { roomMenu(room) }
+                ForEach(store.config.rooms, id: \.self) { RoomRow(room: $0) }
+                HStack(spacing: 10) {
+                    Image(systemName: "plus")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    TextField("New Room", text: $newRoom, prompt: Text("New Room"))
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .onSubmit {
+                            withAnimation(.snappy) { store.addRoom(newRoom) }
+                            newRoom = ""
                         }
-                        ForEach(Self.suggestions.filter { !store.config.rooms.contains($0) }, id: \.self) { room in
-                            Button {
-                                withAnimation(.bouncy) { store.addRoom(room) }
-                            } label: {
-                                Label(room, systemImage: "plus")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .glassEffectID(room, in: chips)
-                        }
-                    }
                 }
-                .padding(.vertical, 4)
-
-                TextField("Another room", text: $newRoom, prompt: Text("Type a room name and press Return"))
-                    .onSubmit {
-                        withAnimation(.bouncy) { store.addRoom(newRoom) }
-                        newRoom = ""
-                    }
             } header: {
                 Text("Rooms")
             } footer: {
-                Text("Rooms appear in the menu bar panel in this order. Right-click a room to rename or move it.")
-                    .foregroundStyle(.secondary)
+                if !unusedSuggestions.isEmpty {
+                    Flow(spacing: 6) {
+                        Text("Add").foregroundStyle(.secondary)
+                        ForEach(unusedSuggestions, id: \.self) { room in
+                            Button(room) { withAnimation(.snappy) { store.addRoom(room) } }
+                                .buttonStyle(.link)
+                        }
+                    }
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
 
             Section {
@@ -73,49 +51,104 @@ struct SetupView: View {
                     Text(store.scanning ? "Looking for lights…" : "No lights found.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(bulbs) { SetupRow(bulb: $0) }
+                    ForEach(bulbs) { LightRow(bulb: $0) }
                 }
             } header: {
-                Text("Lights")
+                HStack {
+                    Text("Lights")
+                    Spacer()
+                    Button { store.scan() } label: {
+                        Image(systemName: "arrow.trianglehead.2.clockwise")
+                            .symbolEffect(.rotate, isActive: store.scanning)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(store.scanning)
+                    .help("Search for lights again")
+                    .accessibilityLabel("Search for lights again")
+                }
             } footer: {
-                Text("Press Blink to see which light is which, then give it a name, like Desk Lamp, and pick its room.")
-                    .foregroundStyle(.secondary)
+                if !bulbs.isEmpty {
+                    Text("Not sure which light is which? Press \(Image(systemName: "lightbulb.max")) to make it blink.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 620, height: 640)
+        .frame(minWidth: 460, idealWidth: 540, minHeight: 380, idealHeight: 600)
         .onAppear { store.scan() }
-        .alert("Rename Room", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $newName)
-            Button("Rename") {
-                if let old = renaming { withAnimation(.bouncy) { _ = store.renameRoom(old, to: newName) } }
-            }
-            .disabled(!canRename)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Its lights stay in the room.")
-        }
-    }
-
-    private var canRename: Bool {
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        return !name.isEmpty && (name == renaming || !store.config.rooms.contains(name))
-    }
-
-    @ViewBuilder private func roomMenu(_ room: String) -> some View {
-        let rooms = store.config.rooms
-        Button("Rename…") { newName = room; renaming = room }
-        Divider()
-        Button("Move Left") { withAnimation(.bouncy) { store.moveRoom(room, by: -1) } }
-            .disabled(rooms.first == room)
-        Button("Move Right") { withAnimation(.bouncy) { store.moveRoom(room, by: 1) } }
-            .disabled(rooms.last == room)
-        Divider()
-        Button("Remove", role: .destructive) { withAnimation(.bouncy) { store.removeRoom(room) } }
     }
 }
 
-struct SetupRow: View {
+private struct RoomRow: View {
+    @EnvironmentObject var store: Store
+    let room: String
+    @State private var draft = ""
+    @State private var targeted = false
+    @FocusState private var focused: Bool
+
+    private var lights: String {
+        let count = store.bulbs.filter { store.config.roomOf[$0.id] == room }.count
+        return count == 0 ? "No lights" : count == 1 ? "1 light" : "\(count) lights"
+    }
+
+    var body: some View {
+        let rooms = store.config.rooms
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .frame(width: 16)
+                .contentShape(Rectangle())
+                .draggable(room)
+                .help("Drag to reorder")
+                .accessibilityHidden(true)
+            TextField("Room name", text: $draft)
+                .labelsHidden()
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit(commit)
+            Text(lights)
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+            Button { remove() } label: {
+                Image(systemName: "minus.circle.fill")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.tertiary)
+            .help("Remove \(room)")
+            .accessibilityLabel("Remove \(room)")
+        }
+        .overlay(alignment: .top) {
+            if targeted { Capsule().fill(.tint).frame(height: 2).offset(y: -6) }
+        }
+        .dropDestination(for: String.self) { names, _ in
+            guard let name = names.first, name != room, rooms.contains(name) else { return false }
+            withAnimation(.snappy) { store.moveRoom(name, onto: room) }
+            return true
+        } isTargeted: { targeted = $0 }
+        .contextMenu {
+            Button("Move Up") { withAnimation(.snappy) { store.moveRoom(room, by: -1) } }
+                .disabled(rooms.first == room)
+            Button("Move Down") { withAnimation(.snappy) { store.moveRoom(room, by: 1) } }
+                .disabled(rooms.last == room)
+            Divider()
+            Button("Remove", role: .destructive, action: remove)
+        }
+        .onAppear { draft = room }
+        .onChange(of: focused) { if !focused { commit() } }
+    }
+
+    private func commit() {
+        if !store.renameRoom(room, to: draft) { draft = room }
+    }
+
+    private func remove() {
+        withAnimation(.snappy) { store.removeRoom(room) }
+    }
+}
+
+private struct LightRow: View {
     @EnvironmentObject var store: Store
     let bulb: Bulb
 
@@ -123,43 +156,39 @@ struct SetupRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Orb(on: bulb.on, color: Kelvin.color(bulb.temp), size: 30, name: store.name(bulb), enabled: bulb.online) {
+            Orb(on: bulb.on, color: Kelvin.color(bulb.temp), size: 28, name: store.name(bulb), enabled: bulb.online) {
                 store.apply([bulb.id], ["state": !bulb.on])
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
                 TextField("Name", text: nameBinding, prompt: Text(store.defaultName(bulb)))
                     .labelsHidden()
                     .textFieldStyle(.plain)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.quinary, in: .rect(cornerRadius: 8))
-                Text("\(bulb.ip)\(bulb.online ? "" : " · offline")")
-                    .font(.system(size: 11).monospacedDigit())
+                Text(bulb.online ? bulb.ip : "\(bulb.ip) · offline")
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
             }
 
             Picker("Room", selection: roomBinding) {
-                Text("No room").tag("")
+                Text("No Room").tag("")
                 if !store.config.rooms.isEmpty { Divider() }
                 ForEach(store.config.rooms, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
             .fixedSize()
-            .frame(width: 150, alignment: .trailing)
+            .frame(width: 140, alignment: .trailing)
 
             Button { store.blink(bulb.id) } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "lightbulb.max.fill")
-                        .symbolEffect(.pulse, isActive: isBlinking)
-                    Text(isBlinking ? "Blinking" : "Blink")
-                }
-                .frame(width: 76)
+                Image(systemName: isBlinking ? "lightbulb.max.fill" : "lightbulb.max")
+                    .symbolEffect(.pulse, isActive: isBlinking)
+                    .foregroundStyle(isBlinking ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
-            .help("Flash this light so you can find it")
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
+            .buttonStyle(.borderless)
             .disabled(isBlinking || !bulb.online)
+            .help("Blink this light so you can find it")
+            .accessibilityLabel("Blink \(store.name(bulb))")
         }
         .padding(.vertical, 2)
     }
