@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Bulb: Identifiable {
+struct Bulb: Identifiable, Equatable {
     let mac: String
     var ip: String
     var on: Bool
@@ -13,6 +13,7 @@ struct Bulb: Identifiable {
     var online = true
 
     var id: String { mac }
+    var lit: Bool { online && on }
 
     init?(ip: String, reply: [String: Any]) {
         guard let r = reply["result"] as? [String: Any], let mac = r["mac"] as? String else { return nil }
@@ -61,38 +62,82 @@ struct Config: Codable {
     var roomOf: [String: String] = [:]
 }
 
-struct Room: Identifiable {
+// Membership and localized sorting only change on discovery or configuration edits.
+struct RoomLayout {
+    let name: String
+    let indices: [Int]
+    let unassigned: Bool
+
+    static func make(_ bulbs: [Bulb], _ config: Config) -> [RoomLayout] {
+        let names = bulbs.map { config.names[$0.id] ?? Store.defaultName($0) }
+        let sorted = bulbs.indices.sorted { names[$0].localizedStandardCompare(names[$1]) == .orderedAscending }
+        let rooms = Set(config.rooms)
+        let groups = Dictionary(grouping: sorted) { i in
+            config.roomOf[bulbs[i].id].flatMap { rooms.contains($0) ? $0 : nil }
+        }
+        var result = config.rooms.compactMap { name in
+            groups[name].map { RoomLayout(name: name, indices: $0, unassigned: false) }
+        }
+        if let rest = groups[nil] {
+            result.append(RoomLayout(name: rooms.isEmpty ? "All Lights" : "Other", indices: rest, unassigned: true))
+        }
+        return result
+    }
+}
+
+struct Room: Identifiable, Equatable {
     let name: String
     let bulbs: [Bulb]
+    let unassigned: Bool
+    let onlineCount: Int
+    let onCount: Int
+    let dimmable: Bool
+    let kelvinRange: ClosedRange<Double>?
+    let dimming: Double
+    let temp: Double
 
-    var id: String { name }
-    var ids: [String] { bulbs.map(\.id) }
-    var isOn: Bool { bulbs.contains(where: \.on) }
-    var online: Bool { bulbs.contains(where: \.online) }
-    var onCount: Int { bulbs.filter(\.on).count }
-    var dimmable: Bool { bulbs.contains(where: \.dimmable) }
+    var id: String { unassigned ? "" : name }
+    var ids: [String] { bulbs.filter(\.online).map(\.id) }
+    var isOn: Bool { onCount > 0 }
+    var online: Bool { onlineCount > 0 }
 
-    var kelvinRange: ClosedRange<Double>? {
-        let ranges = bulbs.compactMap(\.kelvin)
-        guard let lo = ranges.map(\.lowerBound).min(), let hi = ranges.map(\.upperBound).max() else { return nil }
-        return lo...hi
-    }
-
-    private var relevant: [Bulb] { isOn ? bulbs.filter(\.on) : bulbs }
-    var dimming: Double { average(relevant.filter(\.dimmable).map(\.dimming), or: 100) }
-    var temp: Double { average(relevant.filter { $0.kelvin != nil }.map(\.temp), or: 4000) }
-
-    private func average(_ values: [Double], or fallback: Double) -> Double {
-        values.isEmpty ? fallback : values.reduce(0, +) / Double(values.count)
+    init(_ layout: RoomLayout, bulbs all: [Bulb]) {
+        name = layout.name
+        unassigned = layout.unassigned
+        bulbs = layout.indices.map { all[$0] }
+        let connected = bulbs.filter(\.online)
+        let available = connected.isEmpty ? bulbs : connected
+        onlineCount = connected.count
+        onCount = connected.count(where: \.on)
+        dimmable = available.contains(where: \.dimmable)
+        kelvinRange = available.compactMap(\.kelvin).reduce(nil as ClosedRange<Double>?) { range, next in
+            guard let range else { return next }
+            return min(range.lowerBound, next.lowerBound)...max(range.upperBound, next.upperBound)
+        }
+        let active = onCount > 0 ? available.filter(\.on) : available
+        func average(_ values: [Double], or fallback: Double) -> Double {
+            values.isEmpty ? fallback : values.reduce(0, +) / Double(values.count)
+        }
+        dimming = average(active.filter(\.dimmable).map(\.dimming), or: 100)
+        temp = average(active.filter { $0.kelvin != nil }.map(\.temp), or: 4000)
     }
 }
 
 final class Store: ObservableObject {
-    @Published private(set) var bulbs: [Bulb] = []
+    @Published private(set) var bulbs: [Bulb] = [] {
+        didSet {
+            // Discovery appends. State updates preserve indices.
+            if bulbs.count != oldValue.count { layout = nil }
+        }
+    }
+    private var layout: [RoomLayout]?
     @Published private(set) var scanning = false
     @Published private(set) var blinking: Set<String> = []
     @Published var config: Config {
-        didSet { if let data = try? JSONEncoder().encode(config) { UserDefaults.standard.set(data, forKey: Self.configKey) } }
+        didSet {
+            layout = nil
+            if let data = try? JSONEncoder().encode(config) { UserDefaults.standard.set(data, forKey: Self.configKey) }
+        }
     }
 
     private static let configKey = "config"
@@ -117,19 +162,12 @@ final class Store: ObservableObject {
         startPush()
     }
 
-    func defaultName(_ bulb: Bulb) -> String { "Light " + bulb.mac.suffix(4).uppercased() }
-    func name(_ bulb: Bulb) -> String { config.names[bulb.id] ?? defaultName(bulb) }
+    static func defaultName(_ bulb: Bulb) -> String { "Light " + bulb.mac.suffix(4).uppercased() }
+    func name(_ bulb: Bulb) -> String { config.names[bulb.id] ?? Self.defaultName(bulb) }
 
     var rooms: [Room] {
-        let sorted = bulbs.sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
-        var result = config.rooms
-            .map { room in Room(name: room, bulbs: sorted.filter { config.roomOf[$0.id] == room }) }
-            .filter { !$0.bulbs.isEmpty }
-        let unassigned = sorted.filter { !config.rooms.contains(config.roomOf[$0.id] ?? "") }
-        if !unassigned.isEmpty {
-            result.append(Room(name: config.rooms.isEmpty ? "All Lights" : "Other", bulbs: unassigned))
-        }
-        return result
+        if layout == nil { layout = RoomLayout.make(bulbs, config) }
+        return (layout ?? []).map { Room($0, bulbs: bulbs) }
     }
 
     func addRoom(_ name: String) {
@@ -168,23 +206,33 @@ final class Store: ObservableObject {
         config.rooms = rooms
     }
 
+    private var lastScan: Date?
+
+    func refreshIfNeeded() {
+        if let lastScan, Date().timeIntervalSince(lastScan) < 10, bulbs.contains(where: \.online) { return }
+        scan()
+    }
+
     func scan() {
         guard !scanning else { return }
+        lastScan = Date()
         scanning = true
         heardThisScan = []
-        let targets = Wiz.broadcastAddresses() + bulbs.map(\.ip)
+        let known = bulbs.map(\.ip)
         DispatchQueue.global().async {
+            let targets = Wiz.broadcastAddresses() + known
             Wiz.request(["method": "getPilot", "params": [:]], to: targets, timeout: 1.5) { ip, reply in
                 guard let bulb = Bulb(ip: ip, reply: reply) else { return }
                 DispatchQueue.main.async {
-                    self.heardThisScan.insert(bulb.id)
                     self.received(bulb)
                 }
             }
             DispatchQueue.main.async {
-                for i in self.bulbs.indices where !self.heardThisScan.contains(self.bulbs[i].id) {
-                    self.bulbs[i].online = false
+                var updated = self.bulbs
+                for i in updated.indices where updated[i].online && !self.heardThisScan.contains(updated[i].id) {
+                    updated[i].online = false
                 }
+                if updated != self.bulbs { self.bulbs = updated }
                 self.scanning = false
                 self.registerForPush()
             }
@@ -193,15 +241,16 @@ final class Store: ObservableObject {
 
     private func received(_ incoming: Bulb) {
         var bulb = incoming
+        if scanning { heardThisScan.insert(bulb.id) }
         lastHeard[bulb.id] = Date()
         if let caps = capabilities[bulb.id] { bulb.apply(caps) } else { fetchCapabilities(bulb) }
         guard let i = bulbs.firstIndex(where: { $0.id == bulb.id }) else { bulbs.append(bulb); return }
         if isBusy(bulb) {
-            bulbs[i].ip = bulb.ip
-            bulbs[i].online = true
-        } else {
-            bulbs[i] = bulb
+            bulb = bulbs[i]
+            bulb.ip = incoming.ip
+            bulb.online = true
         }
+        if bulbs[i] != bulb { bulbs[i] = bulb }
     }
 
     private func isBusy(_ bulb: Bulb) -> Bool {
@@ -255,18 +304,22 @@ final class Store: ObservableObject {
     }
 
     func apply(_ ids: [String], _ params: [String: Any]) {
-        for id in ids {
-            guard let i = bulbs.firstIndex(where: { $0.id == id }), let p = bulbs[i].supported(params) else { continue }
-            lastLocalChange[id] = Date()
-            if let v = p["state"] as? Bool { bulbs[i].on = v }
-            if let v = p["dimming"] as? Int { bulbs[i].dimming = Double(v) }
+        let targets = Set(ids)
+        var updated = bulbs
+        let now = Date()
+        for i in updated.indices where targets.contains(updated[i].id) && updated[i].online {
+            guard let p = updated[i].supported(params) else { continue }
+            lastLocalChange[updated[i].id] = now
+            if let v = p["state"] as? Bool { updated[i].on = v }
+            if let v = p["dimming"] as? Int { updated[i].dimming = Double(v) }
             if let v = p["temp"] as? Int {
-                bulbs[i].temp = Double(v)
-                bulbs[i].scene = 0
-                bulbs[i].rgb = nil
+                updated[i].temp = Double(v)
+                updated[i].scene = 0
+                updated[i].rgb = nil
             }
-            send(p, to: bulbs[i].ip)
+            send(p, to: updated[i].ip)
         }
+        if updated != bulbs { bulbs = updated }
     }
 
     private var pending: [String: [String: Any]] = [:]

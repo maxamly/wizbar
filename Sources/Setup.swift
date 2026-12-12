@@ -6,6 +6,15 @@ struct SetupView: View {
 
     private static let suggestions = ["Living Room", "Bedroom", "Kitchen", "Office", "Hallway", "Bathroom"]
 
+    private var trimmedRoom: String { newRoom.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var duplicate: Bool { store.config.rooms.contains(trimmedRoom) }
+
+    private func addRoom() {
+        guard !trimmedRoom.isEmpty, !duplicate else { return }
+        withAnimation(.snappy) { store.addRoom(trimmedRoom) }
+        newRoom = ""
+    }
+
     private var bulbs: [Bulb] {
         store.bulbs.sorted { $0.ip.compare($1.ip, options: .numeric) == .orderedAscending }
     }
@@ -25,17 +34,21 @@ struct SetupView: View {
                     TextField("New Room", text: $newRoom, prompt: Text("New Room"))
                         .labelsHidden()
                         .textFieldStyle(.plain)
-                        .onSubmit {
-                            withAnimation(.snappy) { store.addRoom(newRoom) }
-                            newRoom = ""
-                        }
+                        .onSubmit(addRoom)
+                    if duplicate {
+                        Text("Room already exists").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Add", action: addRoom)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(duplicate || trimmedRoom.isEmpty)
                 }
             } header: {
                 Text("Rooms")
             } footer: {
                 if !unusedSuggestions.isEmpty {
                     Flow(spacing: 6) {
-                        Text("Add").foregroundStyle(.secondary)
+                        Text("Suggestions").foregroundStyle(.secondary)
                         ForEach(unusedSuggestions, id: \.self) { room in
                             Button(room) { withAnimation(.snappy) { store.addRoom(room) } }
                                 .buttonStyle(.link)
@@ -68,7 +81,7 @@ struct SetupView: View {
                 }
             } footer: {
                 if !bulbs.isEmpty {
-                    Text("Not sure which light is which? Press \(Image(systemName: "lightbulb.max")) to make it blink.")
+                    Text("Use Blink to identify a light before naming it or choosing a room.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,7 +90,7 @@ struct SetupView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 460, idealWidth: 540, minHeight: 380, idealHeight: 600)
-        .onAppear { store.scan() }
+        .onAppear { store.refreshIfNeeded() }
     }
 }
 
@@ -156,17 +169,17 @@ private struct LightRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Orb(on: bulb.on, color: Kelvin.color(bulb.temp), size: 28, name: store.name(bulb), enabled: bulb.online) {
+            Orb(on: bulb.lit, color: Kelvin.color(bulb.temp), size: 28, name: store.name(bulb), enabled: bulb.online) {
                 store.apply([bulb.id], ["state": !bulb.on])
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                TextField("Name", text: nameBinding, prompt: Text(store.defaultName(bulb)))
+                TextField("Name", text: nameBinding, prompt: Text(Store.defaultName(bulb)))
                     .labelsHidden()
                     .textFieldStyle(.plain)
                 Text(bulb.online ? bulb.ip : "\(bulb.ip) · offline")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
 
             Picker("Room", selection: roomBinding) {
@@ -175,14 +188,15 @@ private struct LightRow: View {
                 ForEach(store.config.rooms, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
-            .fixedSize()
+            .lineLimit(1)
             .frame(width: 140, alignment: .trailing)
 
             Button { store.blink(bulb.id) } label: {
-                Image(systemName: isBlinking ? "lightbulb.max.fill" : "lightbulb.max")
+                Label(isBlinking ? "Blinking" : "Blink", systemImage: isBlinking ? "lightbulb.max.fill" : "lightbulb.max")
+                    .labelStyle(.titleAndIcon)
                     .symbolEffect(.pulse, isActive: isBlinking)
-                    .foregroundStyle(isBlinking ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .frame(width: 24, height: 24)
+                    .foregroundStyle(isBlinking ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .frame(width: 72, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)

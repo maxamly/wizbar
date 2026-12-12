@@ -61,9 +61,9 @@ WizBar checks this repo's GitHub Releases once a day. When a new version is out,
 1. Click the 💡 in the menu bar.
 2. Choose **⋯ → Set Up Lights…** (⌘,), or click the *Group lights by room* card.
 3. Add your rooms. Then, for each light, press **Blink**, give it a name and pick its room.
-4. Right-click a room to rename it or change its place in the panel.
+4. Right-click a room to move it up or down. Rename rooms in **Set Up Lights**.
 
-Click a room's name to show presets and its individual lights. Sliders change the lights as you drag, or swipe sideways on one with two fingers. ⌘R rescans the network.
+Click a room's name to show presets and its individual lights. Sliders change the lights as you drag, or swipe sideways on one with two fingers. With a slider focused, use ← or → to adjust brightness by 5 percentage points or temperature by 100 K. ⌘R rescans the network.
 
 Names and rooms are stored locally in the app's preferences.
 
@@ -75,7 +75,7 @@ Names and rooms are stored locally in the app's preferences.
 - In the WiZ phone app, make sure local communication is allowed. Look under **Settings → Security**; the exact wording depends on the app version.
 - Click the refresh button (↻) in the panel.
 
-**A light shows as offline.** It didn't answer the last scan. This usually means it's powered off at the wall switch.
+**A light shows as offline.** It stopped responding. Room and whole-home controls only affect online lights. This usually means it's powered off at the wall switch.
 
 ## How it works
 

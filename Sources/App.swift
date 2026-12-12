@@ -17,7 +17,7 @@ struct WizBarApp: App {
         MenuBarExtra {
             Panel().environmentObject(store).environmentObject(updater)
         } label: {
-            Image(systemName: store.bulbs.contains(where: \.on) ? "lightbulb.fill" : "lightbulb")
+            Image(systemName: store.bulbs.contains(where: \.lit) ? "lightbulb.fill" : "lightbulb")
         }
         .menuBarExtraStyle(.window)
 

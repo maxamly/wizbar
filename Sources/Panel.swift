@@ -9,10 +9,10 @@ struct Panel: View {
     @State private var contentHeight: CGFloat = 0
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
-    private var anyOn: Bool { store.bulbs.contains(where: \.on) }
+    private var anyOn: Bool { store.bulbs.contains(where: \.lit) }
 
     private var litColor: Color? {
-        let lit = store.bulbs.filter(\.on)
+        let lit = store.bulbs.filter(\.lit)
         return lit.isEmpty ? nil : Kelvin.color(lit.map(\.temp).reduce(0, +) / Double(lit.count))
     }
 
@@ -36,24 +36,24 @@ struct Panel: View {
             .frame(height: min(max(contentHeight, 80), maxScrollHeight))
             .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
         }
-        .frame(width: 320)
+        .frame(width: 344)
         .background(alignment: .top) { ambience }
         .fontDesign(.rounded)
         .onAppear {
-            store.scan()
+            store.refreshIfNeeded()
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
     }
 
     // The panel is lit by the lights themselves: their color, and more of it the brighter the home is.
     private var ambience: some View {
-        let lit = store.bulbs.filter(\.on)
+        let lit = store.bulbs.filter(\.lit)
         let share = store.bulbs.isEmpty ? 0 : Double(lit.count) / Double(store.bulbs.count)
         let level = lit.isEmpty ? 0 : lit.map { $0.dimmable ? $0.dimming / 100 : 1 }.reduce(0, +) / Double(lit.count)
         return EllipticalGradient(
             colors: [(litColor ?? .clear).opacity(0.5 * level * (0.4 + 0.6 * share)), .clear],
             center: .top, startRadiusFraction: 0, endRadiusFraction: 0.5)
-            .frame(width: 480, height: 300)
+            .frame(width: 480, height: 280)
             .offset(y: -40)
             .allowsHitTesting(false)
             .animation(.easeOut(duration: 0.4), value: litColor)
@@ -71,9 +71,10 @@ struct Panel: View {
                 HStack(spacing: 6) {
                     IconButton(symbol: "arrow.trianglehead.2.clockwise", help: "Refresh", spinning: store.scanning) { store.scan() }
                         .keyboardShortcut("r")
-                    if !store.bulbs.isEmpty {
-                        IconButton(symbol: "power", help: anyOn ? "Turn everything off" : "Turn everything on", tint: litColor) {
-                            store.apply(store.bulbs.map(\.id), ["state": !anyOn])
+                        .disabled(store.scanning)
+                    if store.bulbs.contains(where: \.online) {
+                        IconButton(symbol: "power", help: anyOn ? "Turn all online lights off" : "Turn all online lights on", tint: litColor) {
+                            store.apply(store.bulbs.filter(\.online).map(\.id), ["state": !anyOn])
                         }
                     }
                     Menu {
@@ -108,7 +109,10 @@ struct Panel: View {
 
     private var summary: String {
         if store.bulbs.isEmpty { return store.scanning ? "Searching…" : "No lights" }
-        let on = store.bulbs.filter(\.on).count
+        let on = store.bulbs.filter(\.lit).count
+        let offline = store.bulbs.count(where: { !$0.online })
+        if offline == store.bulbs.count { return "All lights offline" }
+        if offline > 0 { return "\(on) of \(store.bulbs.count) on · \(offline) offline" }
         return on == 0 ? "All off" : "\(on) of \(store.bulbs.count) on"
     }
 
@@ -121,6 +125,16 @@ struct Panel: View {
                 if store.config.rooms.isEmpty { setupHint }
                 ForEach(store.rooms) { room in
                     RoomCard(room: room, expanded: expandedBinding(room))
+                        .contextMenu {
+                            if !room.unassigned {
+                                Button("Move Up") { store.moveRoom(room.name, by: -1) }
+                                    .disabled(store.config.rooms.first == room.name)
+                                Button("Move Down") { store.moveRoom(room.name, by: 1) }
+                                    .disabled(store.config.rooms.last == room.name)
+                                Divider()
+                            }
+                            Button("Set Up Lights…", action: openSetup)
+                        }
                 }
             }
         }
@@ -220,10 +234,18 @@ struct Panel: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Search Again") { store.scan() }
+                HStack {
+                    Button("Network Access…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
                     .buttonStyle(.glass)
-                    .controlSize(.small)
-                    .padding(.top, 2)
+                    Button("Search Again") { store.scan() }
+                        .buttonStyle(.glassProminent)
+                }
+                .controlSize(.small)
+                .padding(.top, 6)
             }
         }
         .frame(maxWidth: .infinity)
@@ -280,8 +302,8 @@ struct RoomCard: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(room.name).font(.system(size: 13, weight: .semibold))
-                            Text(status).font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(room.name).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(room.name)
+                            Text(status).font(.system(size: 11)).foregroundStyle(.primary.opacity(0.7))
                                 .contentTransition(.numericText())
                         }
                         Spacer()
@@ -304,7 +326,7 @@ struct RoomCard: View {
 
             Group {
                 if room.dimmable {
-                    LevelSlider(value: room.dimming, color: color, on: room.isOn, height: 30) {
+                    LevelSlider(value: room.dimming, color: color, on: room.isOn, height: 28) {
                         store.apply(room.ids, ["state": true, "dimming": $0])
                     }
                 }
@@ -317,14 +339,15 @@ struct RoomCard: View {
                 if expanded, room.dimmable {
                     GlassEffectContainer(spacing: 6) {
                         HStack(spacing: 6) {
-                            ForEach(Self.presets, id: \.name) { preset($0) }
+                            ForEach(room.kelvinRange == nil ? Self.presets.dropLast() : Self.presets[...], id: \.name) { preset($0) }
                         }
                     }
                     .transition(.blurReplace)
                 }
 
                 if expanded, room.bulbs.count > 1 {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
+                        Divider()
                         ForEach(room.bulbs) { BulbRow(bulb: $0) }
                     }
                     .padding(.top, 2)
@@ -353,25 +376,30 @@ struct RoomCard: View {
             .foregroundStyle(active ? AnyShapeStyle(.black.opacity(0.65)) : AnyShapeStyle(.primary.opacity(0.8)))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
+            .background(active ? Kelvin.color(room.temp) : .clear, in: .rect(cornerRadius: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .glassEffect(active ? .regular.tint(Kelvin.color(room.temp)).interactive() : .regular.interactive(),
-                     in: .rect(cornerRadius: 12))
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
         .accessibilityLabel(p.name)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func isActive(_ p: (name: String, icon: String, temp: Int, dimming: Int)) -> Bool {
-        guard room.isOn, abs(room.dimming - Double(p.dimming)) < 1 else { return false }
-        guard let range = room.kelvinRange else { return true }
-        return abs(room.temp - min(max(Double(p.temp), range.lowerBound), range.upperBound)) < 50
+        room.online && room.bulbs.allSatisfy { bulb in
+            guard bulb.online else { return true }
+            guard bulb.on, !bulb.dimmable || bulb.dimming == Double(p.dimming) else { return false }
+            guard let range = bulb.kelvin else { return true }
+            return bulb.scene == 0 && bulb.rgb == nil &&
+                abs(bulb.temp - min(max(Double(p.temp), range.lowerBound), range.upperBound)) < 50
+        }
     }
 
     private var status: String {
         let n = room.bulbs.count
         let lights = n == 1 ? "1 light" : "\(n) lights"
         if !room.online { return "Offline · \(lights)" }
+        if room.onlineCount < n { return "\(room.onCount) on · \(n - room.onlineCount) offline" }
         if room.onCount == 0 { return "Off · \(lights)" }
         if room.onCount == n { return "On · \(lights)" }
         return "\(room.onCount) of \(n) on"
@@ -384,28 +412,25 @@ struct BulbRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Orb(on: bulb.on, color: Kelvin.color(bulb.temp), size: 24, level: bulb.dimmable ? (bulb.dimming - 10) / 90 : 1,
+            Orb(on: bulb.lit, color: Kelvin.color(bulb.temp), size: 24, level: bulb.dimmable ? (bulb.dimming - 10) / 90 : 1,
                 name: store.name(bulb), enabled: bulb.online) {
                 store.apply([bulb.id], ["state": !bulb.on])
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(store.name(bulb)).font(.system(size: 12)).lineLimit(1)
-                if !bulb.online {
-                    Text("Offline").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            }
+            Text(store.name(bulb)).font(.system(size: 12)).lineLimit(1).help(store.name(bulb))
             Spacer(minLength: 8)
-            if bulb.dimmable {
+            if !bulb.online {
+                Label("Offline", systemImage: "wifi.slash")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } else if bulb.dimmable {
                 LevelSlider(
                     value: bulb.dimming,
-                    color: bulb.on ? Kelvin.color(bulb.temp) : Color.primary.opacity(0.18),
-                    on: bulb.on, height: 20
+                    color: bulb.lit ? Kelvin.color(bulb.temp) : Color.primary.opacity(0.18),
+                    on: bulb.lit, height: 22
                 ) { store.apply([bulb.id], ["state": true, "dimming": $0]) }
-                .frame(width: 120)
-                .disabled(!bulb.online)
+                .frame(width: 138)
             }
         }
-        .opacity(bulb.online ? 1 : 0.5)
         .contextMenu {
             Button("Blink") { store.blink(bulb.id) }.disabled(!bulb.online)
         }

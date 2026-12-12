@@ -68,48 +68,45 @@ struct LevelSlider: View {
     private var level: Int { Int(value.rounded()) }
 
     var body: some View {
-        GeometryReader { geo in
-            let fraction = (value - 10) / 90
-            let fill = max(height, geo.size.width * CGFloat(fraction))
-            let onFill: AnyShapeStyle = on ? AnyShapeStyle(.black.opacity(0.5)) : AnyShapeStyle(.secondary)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                Capsule().fill(color).frame(width: fill)
-                    .shadow(color: on ? color.opacity(0.45) : .clear, radius: 6)
-                    .overlay(alignment: .trailing) {
-                        Capsule().fill(.black.opacity(on ? 0.22 : 0.12))
-                            .frame(width: 3, height: height * 0.42)
-                            .padding(.trailing, height * 0.22)
-                            .opacity(fill < geo.size.width - height * 1.6 && fill > height * 1.4 ? 1 : 0)
-                    }
-                    .animation(dragging ? nil : .snappy(duration: 0.3), value: value)
-                HStack {
+        HStack(spacing: 6) {
+            GeometryReader { geo in
+                let travel = max(1, geo.size.width - height)
+                let fraction = min(max((value - 10) / 90, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.09))
+                    Capsule().fill(color)
+                        .frame(width: height + travel * fraction)
+                        .overlay(alignment: .trailing) {
+                            Capsule().fill(.black.opacity(on ? 0.3 : 0.15))
+                                .frame(width: 3, height: height * 0.42)
+                                .padding(.trailing, height * 0.22)
+                                .opacity(travel * fraction > 7 ? 1 : 0)
+                        }
+                        .animation(dragging ? nil : .snappy(duration: 0.18), value: value)
                     Image(systemName: level < 40 ? "sun.min.fill" : "sun.max.fill")
-                        .font(.system(size: height * 0.42, weight: .semibold))
-                        .foregroundStyle(onFill)
-                        .contentTransition(.symbolEffect(.replace))
-                    Spacer()
-                    Text("\(level)%")
-                        .font(.system(size: max(10, height * 0.38), weight: .semibold).monospacedDigit())
-                        .foregroundStyle(fill > geo.size.width - height * 1.6 ? onFill : AnyShapeStyle(.secondary))
-                        .contentTransition(.numericText(value: value))
+                        .font(.system(size: height * 0.44, weight: .semibold))
+                        .foregroundStyle(on ? AnyShapeStyle(.black.opacity(0.65)) : AnyShapeStyle(.secondary))
+                        .frame(width: height)
                 }
-                .padding(.horizontal, height * 0.3)
+                .contentShape(Capsule())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, state, _ in state = true }
+                    .onChanged { update(at: $0.location.x - height / 2, travel) })
+                .onHorizontalScroll { dx in
+                    scrolled += dx / travel * 90
+                    let steps = Int(scrolled)
+                    guard steps != 0 else { return }
+                    scrolled -= Double(steps)
+                    adjust(steps)
+                }
             }
-            .contentShape(Capsule())
-            .gesture(DragGesture(minimumDistance: 0)
-                .updating($dragging) { _, state, _ in state = true }
-                .onChanged { update(at: $0.location.x, geo.size.width) })
-            .onHorizontalScroll { dx in
-                scrolled += dx / geo.size.width * 90
-                let steps = Int(scrolled)
-                guard steps != 0 else { return }
-                scrolled -= Double(steps)
-                let new = min(max(level + steps, 10), 100)
-                if new != level { onChange(new) }
-            }
+            Text("\(level)%")
+                .font(.system(size: height < 24 ? 10 : 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.primary.opacity(on ? 0.9 : 0.65))
+                .frame(width: height < 24 ? 32 : 48, alignment: .trailing)
         }
         .frame(height: height)
+        .sliderKeys { adjust($0 * 5) }
         .scaleEffect(y: dragging ? 1.12 : 1)
         .animation(.snappy(duration: 0.2), value: dragging)
         .sensoryFeedback(.alignment, trigger: level == 10 || level == 100) { _, atEnd in atEnd }
@@ -127,7 +124,12 @@ struct LevelSlider: View {
 
     private func update(at x: CGFloat, _ width: CGFloat) {
         let new = Int((10 + 90 * min(max(x / width, 0), 1)).rounded())
-        if new != level { onChange(new) }
+        if new != level || !on { onChange(new) }
+    }
+
+    private func adjust(_ steps: Int) {
+        let new = min(max(level + steps, 10), 100)
+        if new != level || !on { onChange(new) }
     }
 }
 
@@ -146,47 +148,46 @@ struct TempSlider: View {
     private var current: Int { Int((kelvin / 50).rounded() * 50) }
 
     var body: some View {
-        GeometryReader { geo in
-            let knob = height - 6
-            let fraction = min(max((kelvin - range.lowerBound) / span, 0), 1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(LinearGradient(
-                    colors: [Kelvin.color(range.lowerBound), Kelvin.color((range.lowerBound + range.upperBound) / 2),
-                             Kelvin.color(range.upperBound)],
-                    startPoint: .leading, endPoint: .trailing))
-                Text("\(current) K")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.black.opacity(0.5))
-                    .contentTransition(.numericText(value: kelvin))
-                    .padding(.horizontal, height * 0.4)
-                    .frame(maxWidth: .infinity, alignment: fraction > 0.5 ? .leading : .trailing)
-                    .opacity(dragging || hovering ? 1 : 0)
-                Circle()
-                    .fill(Kelvin.color(kelvin))
-                    .padding(5)
-                    .frame(width: knob, height: knob)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
-                    .scaleEffect(dragging ? 1.15 : 1)
-                    .offset(x: 3 + (geo.size.width - knob - 6) * CGFloat(fraction))
-                    .animation(dragging ? nil : .snappy(duration: 0.3), value: kelvin)
+        HStack(spacing: 6) {
+            GeometryReader { geo in
+                let knob = height - 6
+                let travel = max(1, geo.size.width - height)
+                let fraction = min(max((kelvin - range.lowerBound) / span, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(LinearGradient(
+                        colors: [Kelvin.color(range.lowerBound), Kelvin.color((range.lowerBound + range.upperBound) / 2),
+                                 Kelvin.color(range.upperBound)],
+                        startPoint: .leading, endPoint: .trailing))
+                    Circle()
+                        .fill(Kelvin.color(kelvin))
+                        .strokeBorder(.white, lineWidth: 3)
+                        .frame(width: knob, height: knob)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .scaleEffect(dragging ? 1.12 : 1)
+                        .offset(x: 3 + travel * fraction)
+                        .animation(dragging ? nil : .snappy(duration: 0.18), value: kelvin)
+                }
+                .contentShape(Capsule())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, state, _ in state = true }
+                    .onChanged { update(at: $0.location.x - height / 2, travel) })
+                .onHorizontalScroll { dx in
+                    scrolled += dx / travel * span
+                    let steps = Int(scrolled / 50)
+                    guard steps != 0 else { return }
+                    scrolled -= Double(steps * 50)
+                    adjust(steps * 50)
+                }
+                .saturation(on || dragging || hovering ? 1 : 0.35)
+                .opacity(on || dragging || hovering ? 1 : 0.6)
             }
-            .contentShape(Capsule())
-            .gesture(DragGesture(minimumDistance: 0)
-                .updating($dragging) { _, state, _ in state = true }
-                .onChanged { update(at: $0.location.x, geo.size.width) })
-            .onHorizontalScroll { dx in
-                scrolled += dx / geo.size.width * span
-                let steps = Int(scrolled / 50)
-                guard steps != 0 else { return }
-                scrolled -= Double(steps * 50)
-                let new = Int(min(max(Double(current + steps * 50), range.lowerBound), range.upperBound))
-                if new != current { onChange(new) }
-            }
+            Text("\(current, format: .number.grouping(.never)) K")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.primary.opacity(on ? 0.9 : 0.65))
+                .frame(width: 48, alignment: .trailing)
         }
         .frame(height: height)
-        .saturation(on || dragging || hovering ? 1 : 0.35)
-        .opacity(on || dragging || hovering ? 1 : 0.6)
+        .sliderKeys { adjust($0 * 100) }
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: on || dragging || hovering)
         .sensoryFeedback(.alignment, trigger: kelvin <= range.lowerBound || kelvin >= range.upperBound) { _, atEnd in atEnd }
@@ -205,13 +206,17 @@ struct TempSlider: View {
     private func update(at x: CGFloat, _ width: CGFloat) {
         let k = range.lowerBound + span * min(max(x / width, 0), 1)
         let new = Int((k / 50).rounded() * 50)
-        if new != current { onChange(new) }
+        adjust(new - current)
+    }
+
+    private func adjust(_ delta: Int) {
+        let new = Int(min(max(Double(current + delta), range.lowerBound), range.upperBound))
+        if new != current || !on { onChange(new) }
     }
 }
 
 // Sideways trackpad swipes adjust a slider under the pointer; vertical ones still scroll the panel.
 private final class ScrollBox {
-    var hovering = false
     var action: (CGFloat) -> Void = { _ in }
     var monitor: Any?
     deinit { stop() }
@@ -219,7 +224,7 @@ private final class ScrollBox {
     func start() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, hovering, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
+            guard let self, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
             if event.momentumPhase.isEmpty {
                 action(event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX)
             }
@@ -236,13 +241,14 @@ private final class ScrollBox {
 private struct HorizontalScroll: ViewModifier {
     let action: (CGFloat) -> Void
     @State private var box = ScrollBox()
+    @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
         box.action = action
         return content
-            .onHover { box.hovering = $0 }
-            .onAppear { box.start() }
-            .onDisappear { box.stop(); box.hovering = false }
+            .onHover { if $0 && enabled { box.start() } else { box.stop() } }
+            .onChange(of: enabled) { if !enabled { box.stop() } }
+            .onDisappear { box.stop() }
     }
 }
 
@@ -266,9 +272,10 @@ struct IconButton: View {
             }
             .foregroundStyle(tint == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.black.opacity(0.65)))
             .glassCircle()
+            .background(tint ?? .clear, in: .circle)
         }
         .buttonStyle(.plain)
-        .glassEffect(tint.map { .regular.tint($0).interactive() } ?? .regular.interactive(), in: .circle)
+        .glassEffect(.regular.interactive(), in: .circle)
         .animation(.easeOut(duration: 0.2), value: tint)
         .help(help)
         .accessibilityLabel(help)
@@ -276,6 +283,12 @@ struct IconButton: View {
 }
 
 extension View {
+    func sliderKeys(_ adjust: @escaping (Int) -> Void) -> some View {
+        focusable()
+            .onKeyPress(.leftArrow) { adjust(-1); return .handled }
+            .onKeyPress(.rightArrow) { adjust(1); return .handled }
+    }
+
     func glassCircle() -> some View {
         frame(width: 28, height: 28).contentShape(Circle())
     }
