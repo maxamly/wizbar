@@ -285,6 +285,7 @@ struct IconButton: View {
 extension View {
     func sliderKeys(_ adjust: @escaping (Int) -> Void) -> some View {
         focusable()
+            .focusEffectDisabled()
             .onKeyPress(.leftArrow) { adjust(-1); return .handled }
             .onKeyPress(.rightArrow) { adjust(1); return .handled }
     }
